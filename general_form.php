@@ -90,6 +90,18 @@ class auth_coursetransit_general_form extends moodleform {
             $customdata['enablewebservices']
         );
 
+        $mform->addElement(
+            'advcheckbox',
+            'logexternalcalls',
+            get_string('logexternalcalls', 'auth_coursetransit'),
+            get_string('logexternalcalls_desc', 'auth_coursetransit')
+        );
+
+        $mform->setDefault(
+            'logexternalcalls',
+            $customdata['logexternalcalls']
+        );
+
         /*
          * AUTO CONFIGURATION
          */

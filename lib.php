@@ -98,6 +98,7 @@ function auth_coursetransit_auto_create_webservice(): string {
                 'auth_coursetransit',
             'enabled' => 1,
             'restrictedusers' => 1,
+            'downloadfiles' => 1,
             'timecreated' => time(),
         ];
 
@@ -707,7 +708,6 @@ function auth_coursetransit_set_created_users_source_domain(
     }
 }
 
-
 /**
  * Execute Moodle webservice function internally.
  *
@@ -1214,6 +1214,77 @@ function auth_coursetransit_log_api_call(
 }
 
 /**
+ * Record CourseTransit external request activity in Moodle's standard event log.
+ *
+ * @param string $action Gateway function/action.
+ * @param string $status Request outcome.
+ * @param string|null $site Registered WordPress site domain.
+ * @param string|null $message Short non-sensitive diagnostic.
+ * @param float|null $durationms Duration in milliseconds.
+ * @param string|null $endpoint Outbound service endpoint (host/path only).
+ * @param int|null $httpstatus HTTP response status, when available.
+ * @return void
+ */
+function auth_coursetransit_log_standard_event(
+    string $action,
+    string $status,
+    ?string $site = null,
+    ?string $message = null,
+    ?float $durationms = null,
+    ?string $endpoint = null,
+    ?int $httpstatus = null
+): void {
+    $logenabled = get_config('auth_coursetransit', 'logexternalcalls');
+    // Treat a fresh installation (setting not yet saved) as enabled.
+    if ($logenabled === false || $logenabled === null) {
+        $logenabled = 1;
+    }
+    if ((int) $logenabled !== 1) {
+        return;
+    }
+
+    global $USER;
+    $origin = $_SERVER['HTTP_ORIGIN'] ?? $_SERVER['HTTP_REFERER'] ?? '';
+    $ip = $_SERVER['REMOTE_ADDR'] ?? '';
+    $context = \context_system::instance();
+    $userid = isset($USER->id) ? (int) $USER->id : 0;
+
+    $other = [
+        'action' => substr($action, 0, 255),
+        'status' => substr($status, 0, 32),
+        'site' => substr((string) ($site ?? ''), 0, 255),
+        'origin' => substr((string) $origin, 0, 255),
+        'ipaddress' => substr((string) $ip, 0, 64),
+    ];
+    if ($message !== null && $message !== '') {
+        $other['message'] = substr($message, 0, 255);
+    }
+    if ($durationms !== null) {
+        $other['durationms'] = max(0, (int) round($durationms));
+    }
+    if ($endpoint !== null && $endpoint !== '') {
+        $other['endpoint'] = substr($endpoint, 0, 255);
+    }
+    if ($httpstatus !== null) {
+        $other['httpstatus'] = $httpstatus;
+    }
+
+    try {
+        \auth_coursetransit\event\api_call::create([
+            'context' => $context,
+            'userid' => $userid,
+            'other' => $other,
+        ])->trigger();
+    } catch (\Throwable $e) {
+        // Standard logging must never break the API request itself.
+        debugging(
+            'CourseTransit Moodle event logging failed: ' . get_class($e),
+            DEBUG_DEVELOPER
+        );
+    }
+}
+
+/**
  * Check if plugin setup is complete.
  *
  * @return bool
@@ -1271,68 +1342,53 @@ function auth_coursetransit_get_temp_token(): string {
 
 if (!function_exists('auth_coursetransit_add_file_tokens')) {
     /**
-     * Add the authenticated web-service token to Moodle plugin-file URLs returned
-     * by core_course_get_courses_by_field.
+     * Prepare authenticated course image URLs for core_course_get_courses_by_field.
      *
-     * Moodle 4.1 may return overview-file URLs that do not include the token.
-     * Only Moodle pluginfile URLs are changed; all other response data is kept
-     * intact. The caller passes the token already authenticated for this request.
+     * The course image can contain a browser-session URL from Moodle's cache.
+     * Use the web-service endpoint for stored overview images so WordPress can
+     * download them without a Moodle session. Only send the request token to
+     * this site's web-service file endpoint.
      *
      * @param mixed $result Course API result.
      * @param string $token Authenticated Moodle web-service token.
      * @return mixed
      */
     function auth_coursetransit_add_file_tokens($result, $token) {
+        global $CFG;
+
         if (!is_array($result) || $token === '') {
             return $result;
         }
 
-        $addtoken = static function ($url) use ($token) {
-            if (!is_string($url) || $url === '') {
+        $siteurl = rtrim($CFG->wwwroot, '/');
+        $addtoken = static function (string $url) use ($token, $siteurl): string {
+            if (strpos($url, $siteurl . '/') !== 0) {
                 return $url;
             }
 
-            $parts = parse_url($url);
+            $parts = parse_url(substr($url, strlen($siteurl)));
             if ($parts === false || empty($parts['path'])) {
                 return $url;
             }
 
-            // Do not add credentials to arbitrary external URLs.
-            if (strpos($parts['path'], '/pluginfile.php/') === false) {
+            $path = $parts['path'];
+            $query = [];
+            if (!empty($parts['query'])) {
+                parse_str(html_entity_decode($parts['query'], ENT_QUOTES, 'UTF-8'), $query);
+            }
+            if (preg_match('~^/pluginfile\.php(?:/|$)~', $path)) {
+                $filepath = $query['file'] ?? substr($path, strlen('/pluginfile.php'));
+                if (!is_string($filepath) || !preg_match('~^/\d+/course/overviewfiles/~', $filepath)) {
+                    return $url;
+                }
+                $path = '/webservice' . $path;
+            } else if (!preg_match('~^/webservice/pluginfile\.php(?:/|$)~', $path)) {
                 return $url;
             }
 
-            $query = [];
-            if (!empty($parts['query'])) {
-                parse_str($parts['query'], $query);
-            }
-            if (!isset($query['token']) || $query['token'] === '') {
-                $query['token'] = $token;
-            }
-
-            $rebuilt = '';
-            if (isset($parts['scheme'])) {
-                $rebuilt .= $parts['scheme'] . '://';
-            }
-            if (isset($parts['user'])) {
-                $rebuilt .= $parts['user'];
-                if (isset($parts['pass'])) {
-                    $rebuilt .= ':' . $parts['pass'];
-                }
-                $rebuilt .= '@';
-            }
-            if (isset($parts['host'])) {
-                $rebuilt .= $parts['host'];
-            }
-            if (isset($parts['port'])) {
-                $rebuilt .= ':' . $parts['port'];
-            }
-            $rebuilt .= $parts['path'];
-            $rebuilt .= '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
-            if (isset($parts['fragment'])) {
-                $rebuilt .= '#' . $parts['fragment'];
-            }
-            return $rebuilt;
+            $query['token'] = $token;
+            $fragment = isset($parts['fragment']) ? '#' . $parts['fragment'] : '';
+            return $siteurl . $path . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986) . $fragment;
         };
 
         $walk = function (&$value) use (&$walk, $addtoken) {

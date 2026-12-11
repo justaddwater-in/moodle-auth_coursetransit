@@ -340,5 +340,15 @@ function xmldb_auth_coursetransit_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026100101, 'auth', 'coursetransit');
     }
 
+    if ($oldversion < 2026120300) {
+        // Repair services created after the previous upgrade step ran.
+        $DB->set_field('external_services', 'downloadfiles', 1, [
+            'shortname' => 'auth_coursetransit',
+            'downloadfiles' => 0,
+        ]);
+
+        upgrade_plugin_savepoint(true, 2026120300, 'auth', 'coursetransit');
+    }
+
     return true;
 }

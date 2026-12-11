@@ -230,6 +230,7 @@ class send_telemetry extends \core_external\external_api {
                 CURLOPT_FOLLOWLOCATION => false,
             ]);
 
+            $requeststart = microtime(true);
             $response = curl_exec($curlhandle);
             $curlerrno = curl_errno($curlhandle);
             $curlerror = curl_error($curlhandle);
@@ -245,6 +246,16 @@ class send_telemetry extends \core_external\external_api {
                     $USER->lastname,
                     $USER->email,
                 ]
+            );
+
+            \auth_coursetransit_log_standard_event(
+                'send_telemetry_store',
+                ($response !== false && $curlerrno === 0 && $httpstatus >= 200 && $httpstatus < 300) ? 'success' : 'error',
+                null,
+                'Telemetry request completed; payload omitted',
+                (microtime(true) - $requeststart) * 1000,
+                'store.justaddwater.in/api/telemetry',
+                $httpstatus
             );
 
             // Log transport metadata and a redacted response summary, never the payload.

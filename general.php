@@ -62,6 +62,12 @@ $serviceconfigured = $DB->record_exists(
     ]
 );
 
+// Logging defaults to enabled until the administrator explicitly saves the setting.
+$logexternalcalls = get_config('auth_coursetransit', 'logexternalcalls');
+if ($logexternalcalls === false || $logexternalcalls === null) {
+    $logexternalcalls = 1;
+}
+
 // Create form.
 $form = new auth_coursetransit_general_form(
     null,
@@ -77,6 +83,8 @@ $form = new auth_coursetransit_general_form(
 
         'serviceconfigured' =>
             $serviceconfigured,
+
+        'logexternalcalls' => (int) $logexternalcalls,
     ]
 );
 
@@ -89,6 +97,13 @@ if ($data = $form->get_data()) {
     set_config(
         'enablewebservices',
         !empty($data->enablewebservices)
+    );
+
+    // Enable or disable CourseTransit standard API event logging.
+    set_config(
+        'logexternalcalls',
+        !empty($data->logexternalcalls),
+        'auth_coursetransit'
     );
 
     /*
