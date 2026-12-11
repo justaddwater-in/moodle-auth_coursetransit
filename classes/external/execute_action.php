@@ -82,6 +82,7 @@ class execute_action extends external_api {
 
         $starttime = microtime(true);
         $siteid = 0;
+        $registeredsite = '';
 
         self::validate_parameters(
             self::execute_parameters(),
@@ -185,6 +186,7 @@ class execute_action extends external_api {
             }
 
             $siteid = (int) $site->id;
+            $registeredsite = (string) $site->domain;
 
             // The token is the authoritative site identity. The existing WordPress
             // siteurl is retained only as a consistency check so a token issued for
@@ -242,10 +244,8 @@ class execute_action extends external_api {
                     $payloadarray
                 );
 
-            // Moodle 4.1 can return overview-file URLs without the token
-            // required by webservice/pluginfile.php. Keep the existing
-            // CourseTransit API response intact and only add the token to
-            // the file URLs returned by the course API.
+            // Return course image URLs that WordPress can download using the
+            // authenticated service token, even when Moodle requires login.
             if ($function === 'core_course_get_courses_by_field') {
                 $result = \auth_coursetransit_add_file_tokens(
                     $result,
@@ -263,6 +263,15 @@ class execute_action extends external_api {
                     (string) $site->domain
                 );
             }
+
+            // Record this request in Moodle's standard Logs report as well.
+            \auth_coursetransit_log_standard_event(
+                $function,
+                'success',
+                $registeredsite,
+                null,
+                (microtime(true) - $starttime) * 1000
+            );
 
             // Log success.
             \auth_coursetransit_log_api_call(
@@ -282,6 +291,13 @@ class execute_action extends external_api {
                 ]
             );
         } catch (\Throwable $e) {
+            \auth_coursetransit_log_standard_event(
+                $function ?: 'unknown',
+                'error',
+                $registeredsite,
+                $e->getMessage(),
+                (microtime(true) - $starttime) * 1000
+            );
             // Log error.
             \auth_coursetransit_log_api_call(
                 $siteid,
